@@ -32,8 +32,9 @@ env:
   FLUTTER_VERSION: 3.47.7
   NDK_VERSION: 28.2.13676358
   TZ: Asia/Shanghai
-  # 云端 runner 直连官方源更稳；本地构建时项目默认走阿里云镜像。
-  DSH_MAVEN_MIRRORS: 0
+  # Maven Central 会按 IP 限流云端 runner（429 Too Many Requests），
+  # 项目自带的阿里云镜像此时反而更稳。
+  DSH_MAVEN_MIRRORS: 1
 
 jobs:
   apk:
