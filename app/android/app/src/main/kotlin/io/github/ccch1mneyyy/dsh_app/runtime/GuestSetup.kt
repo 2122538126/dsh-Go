@@ -209,7 +209,7 @@ object GuestSetup {
                 if (english) DSH_UI_SECTION_EN else DSH_UI_SECTION
             } else "") + (if (phoneControl) {
                 if (english) PhoneGuest.AGENTS_SECTION_EN else PhoneGuest.AGENTS_SECTION
-            } else "") + (if (english) DIAGNOSTICS_SECTION_EN else DIAGNOSTICS_SECTION).replace(
+            } else "") + (if (english) PhoneGuest.BROWSER_SECTION_EN else PhoneGuest.BROWSER_SECTION) + (if (english) DIAGNOSTICS_SECTION_EN else DIAGNOSTICS_SECTION).replace(
                 "{PATH}",
                 if (directEngine) "${rootfs.canonicalPath}/root/.dsh/dsh-app/diagnostics.md"
                 else "\$DSH_HOME/dsh-app/diagnostics.md",
