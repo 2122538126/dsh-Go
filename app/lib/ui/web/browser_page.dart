@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../l10n/l10n.dart';
@@ -134,6 +135,9 @@ class BrowserPageState extends State<BrowserPage> {
         tab.files.attach(controller),
         controller.setNavigationDelegate(
           NavigationDelegate(
+            // 微信 / 支付宝 / 淘宝这类页面用自定义 scheme 拉 App：交给系统，
+            // WebView 自己加载不了，只会报 ERR_UNKNOWN_URL_SCHEME。
+            onNavigationRequest: _onNavigationRequest,
             onPageStarted: (_) {
               if (!mounted || tab.controller != controller) return;
               tab.files.invalidate();
@@ -145,6 +149,8 @@ class BrowserPageState extends State<BrowserPage> {
             },
             onProgress: (progress) {
               if (!mounted || tab.controller != controller) return;
+              // 每 1% 重建整个页面会让加载中的滚动很卡；10% 一跳够用了。
+              if (progress != 100 && (progress - tab.progress).abs() < 10) return;
               tab.progress = progress;
               if (mounted) setState(() {});
             },
@@ -182,6 +188,47 @@ class BrowserPageState extends State<BrowserPage> {
     await tab.guard.attach(controller, dark: _dark, textZoom: _textZoom);
     if (!mounted || tab.controller != controller) return;
     await controller.loadRequest(Uri.parse(url)).catchError((_) {});
+  }
+
+  /// 在 [tab] 现有的 WebView 里导航。新建 WebView 会丢掉页面自己的状态和还没落盘的
+  /// cookie，所以只有没有活 WebView 的标签（新建、渲染器崩溃、加载出错）才走
+  /// [_open] 重新造一个。
+  Future<void> _navigate(_BrowserTab tab, String target) async {
+    final url = _normalize(target);
+    final controller = tab.controller;
+    if (controller == null || tab.gone) {
+      await _open(tab, url);
+      return;
+    }
+    tab
+      ..url = url
+      ..title = ''
+      ..progress = 0
+      ..loading = true
+      ..error = null;
+    if (mounted) setState(() {});
+    await controller.loadRequest(Uri.parse(url)).catchError((_) {});
+  }
+
+  /// 页面里的链接分两类：网页继续在本 WebView 里打开；其他 scheme（weixin://、
+  /// alipays://、tel:、mailto:、intent:// …）交给系统拉起对应 App —— 这些 URL
+  /// WebView 自己加载不了，只会报 ERR_UNKNOWN_URL_SCHEME。
+  NavigationDecision _onNavigationRequest(NavigationRequest request) {
+    final uri = Uri.tryParse(request.url);
+    final scheme = uri?.scheme.toLowerCase() ?? '';
+    if (scheme.isEmpty ||
+        scheme == 'http' ||
+        scheme == 'https' ||
+        scheme == 'about' ||
+        scheme == 'data' ||
+        scheme == 'blob' ||
+        scheme == 'file') {
+      return NavigationDecision.navigate;
+    }
+    if (uri != null) {
+      unawaited(launchUrl(uri, mode: LaunchMode.externalApplication).catchError((_) => false));
+    }
+    return NavigationDecision.prevent;
   }
 
   Future<void> _refreshHistory(_BrowserTab tab, WebViewController controller) async {
@@ -235,14 +282,14 @@ class BrowserPageState extends State<BrowserPage> {
     final tab = _tab;
     _leaveAddress();
     if (tab == null || value.trim().isEmpty) return;
-    unawaited(_open(tab, value));
+    unawaited(_navigate(tab, value));
   }
 
   /// 在当前标签打开 [url]。给 agent 的浏览器工具用（见 BrowserBridge）。
   Future<void> openUrl(String url) async {
     final tab = _tab;
     if (tab == null) return;
-    await _open(tab, url);
+    await _navigate(tab, url);
   }
 
   /// 当前标签的地址、标题与标签数。
@@ -373,7 +420,10 @@ class BrowserPageState extends State<BrowserPage> {
     if (controller == null) return _StartPage(onOpen: (url) => unawaited(_open(tab, url)));
     if (tab.gone) return _Gone(onReopen: () => unawaited(_open(tab, tab.url ?? '')));
     if (tab.error case final error?) return _LoadError(detail: error, onRetry: () => unawaited(_open(tab, tab.url ?? '')));
-    return WebViewWidget(key: ValueKey('${tab.id}-${tab.generation}'), controller: controller);
+    // 单独一层：页面滚动时不必跟着地址栏和标签条一起重绘。
+    return RepaintBoundary(
+      child: WebViewWidget(key: ValueKey('${tab.id}-${tab.generation}'), controller: controller),
+    );
   }
 }
 
