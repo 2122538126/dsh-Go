@@ -60,6 +60,7 @@ class IslandsPlugin : FlutterPlugin, MethodChannel.MethodCallHandler, ComponentC
             "attach" -> {
                 val (id, view) = webView(call) ?: return result.success(false)
                 Log.i(TAG, "attach $id textZoom(default)=${view.settings.textZoom}")
+                IslandWebViews.enablePersistence(view)
                 IslandWebViews.setDark(view, call.argument<Boolean>("dark") == true)
                 call.argument<Int>("textZoom")?.let { IslandWebViews.setTextZoom(view, it) }
                 IslandWebViews.guard(view) { crashed ->
