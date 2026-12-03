@@ -128,6 +128,34 @@ export function apply(ctx) {
         |- By default, do not interact with banking / payment apps, system settings pages, or password and verification-code fields; if blocked, use `handoff`.
         |""".trimMargin()
 
+    /** Appended to the managed $DSH_HOME/AGENTS.md: the built-in browser's loopback control port. */
+    // l10n:keep agent config comment
+    val BROWSER_SECTION = """
+        |
+        |## 内置浏览器
+        |
+        |- 这个 App 的浏览器页在 loopback 上开了控制口，直接在 shell 里用 `curl`（没有就 `wget -qO-`）操作，不需要额外的工具：
+        |  - 当前页：`curl -s http://127.0.0.1:39871/current` → `{url,title,tabs,loading}`
+        |  - 打开网址：`curl -s --get --data-urlencode "url=https://example.com" http://127.0.0.1:39871/open`
+        |  - 读正文：`curl -s http://127.0.0.1:39871/read` → `{url,text}`（可见正文，上限 20000 字，不含 iframe）
+        |- 打开网址不会把浏览器页切到前台：主动提醒用户从会话抽屉底部的地球图标进去看。
+        |- 这个口只能打开网址和读正文，不能点按钮、填表、登录或下载；需要交互的步骤交给用户。
+        |- 连不上（connection refused 或超时）就说明浏览器接口不可用，不要重试、也不要改用别的通道硬凑。
+        |""".trimMargin()
+
+    val BROWSER_SECTION_EN = """
+        |
+        |## Built-in browser
+        |
+        |- This app's browser page exposes a control port on loopback; drive it from the shell with `curl` (or `wget -qO-`) — no extra tool is needed:
+        |  - Current page: `curl -s http://127.0.0.1:39871/current` → `{url,title,tabs,loading}`
+        |  - Open a URL: `curl -s --get --data-urlencode "url=https://example.com" http://127.0.0.1:39871/open`
+        |  - Read the page: `curl -s http://127.0.0.1:39871/read` → `{url,text}` (visible text, capped at 20000 chars, no iframes)
+        |- Opening a URL does not bring the browser page to the front: tell the user to open it from the globe icon at the bottom of the session drawer.
+        |- That port can only open URLs and read text — no tapping buttons, filling forms, logging in or downloading; hand interactive steps to the user.
+        |- If the connection is refused or times out, say the browser port is unavailable; do not retry or force another channel.
+        |""".trimMargin()
+
     fun config(endpoint: Endpoint): String = Json.write(
         linkedMapOf(
             "v" to 1,
