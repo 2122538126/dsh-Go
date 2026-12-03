@@ -7,6 +7,7 @@ import android.os.Message
 import android.view.KeyEvent
 import android.view.ViewGroup
 import android.webkit.ClientCertRequest
+import android.webkit.CookieManager
 import android.webkit.HttpAuthHandler
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.SafeBrowsingResponse
@@ -42,6 +43,19 @@ object IslandWebViews {
                 if (dark) WebSettingsCompat.FORCE_DARK_ON else WebSettingsCompat.FORCE_DARK_OFF,
             )
         }
+    }
+
+    /**
+     * 登录态要活过导航和重启：DOM storage、数据库、第三方 cookie 在 WebView 里都是
+     * 默认关着的，用 localStorage / IndexedDB 存 token 的站点一刷新就退登。
+     */
+    fun enablePersistence(webView: WebView) {
+        val settings = webView.settings
+        if (!settings.domStorageEnabled) settings.domStorageEnabled = true
+        if (!settings.databaseEnabled) settings.databaseEnabled = true
+        val cookies = CookieManager.getInstance()
+        cookies.setAcceptCookie(true)
+        cookies.setAcceptThirdPartyCookies(webView, true)
     }
 
     fun setTextZoom(webView: WebView, percent: Int) {
