@@ -55,5 +55,17 @@
   "browserNewTab": "新建标签页",
   "browserUntitled": "新标签页",
   "browserEmpty": "输入网址开始浏览",
-  "browserLoadFailed": "打不开这个页面"
+  "browserLoadFailed": "打不开这个页面",
+  "browserMore": "更多",
+  "browserBookmark": "收藏",
+  "browserBookmarkRemove": "取消收藏",
+  "browserBookmarks": "收藏",
+  "browserHistory": "历史记录",
+  "browserHistoryClear": "清空记录",
+  "browserHistoryEmpty": "还没有浏览记录",
+  "browserShare": "分享",
+  "browserOpenExternal": "用外部浏览器打开",
+  "browserFind": "在页面内查找",
+  "browserFindHint": "查找关键字",
+  "browserFindNoMatch": "没有匹配"
 }
