@@ -48,5 +48,17 @@
   "browserNewTab": "New tab",
   "browserUntitled": "New tab",
   "browserEmpty": "Enter an address to start browsing",
-  "browserLoadFailed": "Couldn’t open this page"
+  "browserLoadFailed": "Couldn’t open this page",
+  "browserMore": "More",
+  "browserBookmark": "Bookmark",
+  "browserBookmarkRemove": "Remove bookmark",
+  "browserBookmarks": "Bookmarks",
+  "browserHistory": "History",
+  "browserHistoryClear": "Clear history",
+  "browserHistoryEmpty": "No history yet",
+  "browserShare": "Share",
+  "browserOpenExternal": "Open in browser app",
+  "browserFind": "Find in page",
+  "browserFindHint": "Find text",
+  "browserFindNoMatch": "No matches"
 }
