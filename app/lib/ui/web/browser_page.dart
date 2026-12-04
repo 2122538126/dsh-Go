@@ -2,12 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
+import 'package:share_plus/share_plus.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../../l10n/l10n.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
+import 'browser_store.dart';
 import 'web_file_chooser.dart';
 import 'web_view_guard.dart';
 import 'web_view_page.dart' show WebKeyboard;
@@ -61,6 +63,15 @@ class BrowserPageState extends State<BrowserPage> {
   double _keyboardRaw = 0;
   Timer? _keyboardRest;
 
+  /// 收藏与历史：存在 SharedPreferences 里（[BrowserStore]），活过重启。
+  List<BrowserBookmark> _bookmarks = const [];
+  List<BrowserVisit> _history = const [];
+
+  /// 页面内查找。
+  bool _finding = false;
+  final _findController = TextEditingController();
+  String _findMessage = '';
+
   _BrowserTab? get _tab => _active >= 0 && _active < _tabs.length ? _tabs[_active] : null;
 
   @override
@@ -68,6 +79,7 @@ class BrowserPageState extends State<BrowserPage> {
     super.initState();
     activeBrowser = this;
     unawaited(WebKeyboard.restore());
+    unawaited(_loadStored());
     _addressFocus.addListener(_onAddressFocus);
     _addTab();
     final start = widget.initialUrl;
@@ -104,6 +116,141 @@ class BrowserPageState extends State<BrowserPage> {
     if (changed && mounted) setState(() {});
   }
 
+  /// 读取收藏、历史，以及上次开着的标签页。
+  Future<void> _loadStored() async {
+    final bookmarks = await BrowserStore.bookmarks();
+    final history = await BrowserStore.history();
+    final tabs = await BrowserStore.tabs();
+    if (!mounted) return;
+    setState(() {
+      _bookmarks = bookmarks;
+      _history = history;
+    });
+    // 上次的标签页恢复成「待打开」：点开才真的加载，不替用户烧流量。
+    if (tabs.isEmpty || _tabs.length != 1 || _tabs.first.controller != null || _tabs.first.url != null) return;
+    setState(() {
+      _tabs.first.url = tabs.first;
+      for (final url in tabs.skip(1)) {
+        _tabs.add(_BrowserTab(onChanged: () => setState(() {}))..url = url);
+      }
+      _active = 0;
+    });
+  }
+
+  void _persistTabs() {
+    final urls = <String>[];
+    for (final tab in _tabs) {
+      final url = tab.url;
+      if (url != null && url.isNotEmpty) urls.add(url);
+    }
+    unawaited(BrowserStore.saveTabs(urls));
+  }
+
+  void _recordVisit(_BrowserTab tab, String url) {
+    if (url.isEmpty || url.startsWith('about:')) return;
+    setState(() {
+      _history = BrowserStore.pushVisit(
+        _history,
+        BrowserVisit(url: url, title: tab.title, at: DateTime.now().millisecondsSinceEpoch),
+      );
+    });
+    unawaited(BrowserStore.saveHistory(_history));
+  }
+
+  void _clearHistory() {
+    setState(() => _history = const []);
+    unawaited(BrowserStore.saveHistory(const []));
+  }
+
+  BrowserBookmark? get _bookmarkHere {
+    final url = _tab?.url;
+    if (url == null || url.isEmpty) return null;
+    for (final item in _bookmarks) {
+      if (item.url == url) return item;
+    }
+    return null;
+  }
+
+  void _toggleBookmark() {
+    final tab = _tab;
+    final url = tab?.url;
+    if (url == null || url.isEmpty) return;
+    final next = _bookmarkHere != null
+        ? [for (final item in _bookmarks) if (item.url != url) item]
+        : [
+            BrowserBookmark(url: url, title: tab?.title ?? '', at: DateTime.now().millisecondsSinceEpoch),
+            ..._bookmarks,
+          ];
+    setState(() => _bookmarks = next);
+    unawaited(BrowserStore.saveBookmarks(next));
+  }
+
+  Future<void> _sharePage() async {
+    final tab = _tab;
+    final url = tab?.url;
+    if (url == null || url.isEmpty) return;
+    final title = tab?.title ?? '';
+    try {
+      await SharePlus.instance.share(ShareParams(text: title.isEmpty ? url : '$title\n$url'));
+    } catch (_) {}
+  }
+
+  Future<void> _openInSystemBrowser() async {
+    final url = _tab?.url;
+    if (url == null || url.isEmpty) return;
+    await launchUrl(Uri.parse(url), mode: LaunchMode.externalApplication).catchError((_) => false);
+  }
+
+  void _startFind() {
+    setState(() {
+      _finding = true;
+      _findMessage = '';
+    });
+  }
+
+  void _closeFind() {
+    setState(() {
+      _finding = false;
+      _findMessage = '';
+    });
+  }
+
+  Future<void> _runFind(String raw) async {
+    final query = raw.trim();
+    if (query.isEmpty) {
+      if (mounted) setState(() => _findMessage = '');
+      return;
+    }
+    final controller = _tab?.controller;
+    if (controller == null) return;
+    var found = false;
+    try {
+      final hit = await controller.runJavaScriptReturningResult(
+        'window.find(${jsonEncode(query)}, false, false, true)',
+      );
+      found = hit == true || hit.toString() == 'true';
+    } catch (_) {}
+    if (!mounted) return;
+    setState(() => _findMessage = found ? '' : context.l10n.browserFindNoMatch);
+  }
+
+  Future<void> _showHistory(BuildContext context) async {
+    final picked = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (sheet) => _HistorySheet(
+        history: _history,
+        onClear: () {
+          _clearHistory();
+          Navigator.of(sheet).pop();
+        },
+      ),
+    );
+    final tab = _tab;
+    if (picked != null && picked.isNotEmpty && tab != null) unawaited(_navigate(tab, picked));
+  }
+
   @override
   void dispose() {
     if (identical(activeBrowser, this)) activeBrowser = null;
@@ -122,6 +269,7 @@ class BrowserPageState extends State<BrowserPage> {
       _tabs.add(_BrowserTab(onChanged: () => setState(() {})));
       _active = _tabs.length - 1;
     });
+    _persistTabs();
   }
 
   void _selectTab(int index) => setState(() => _active = index.clamp(0, _tabs.length - 1));
@@ -132,6 +280,7 @@ class BrowserPageState extends State<BrowserPage> {
     tab.guard.dispose();
     unawaited(tab.guard.destroy());
     setState(() => _active = _tabs.isEmpty ? 0 : _active.clamp(0, _tabs.length - 1));
+    _persistTabs();
   }
 
   /// A new WebView for [tab], landing on [target].
@@ -192,6 +341,7 @@ class BrowserPageState extends State<BrowserPage> {
                 ..loading = false
                 ..progress = 100
                 ..url = url;
+              _recordVisit(tab, url);
               unawaited(_refreshHistory(tab, controller));
               unawaited(_readTitle(tab, controller));
               if (mounted) setState(() {});
@@ -213,6 +363,7 @@ class BrowserPageState extends State<BrowserPage> {
     await tab.guard.attach(controller, dark: _dark, textZoom: _textZoom);
     if (!mounted || tab.controller != controller) return;
     await controller.loadRequest(Uri.parse(url)).catchError((_) {});
+    _persistTabs();
   }
 
   /// 在 [tab] 现有的 WebView 里导航。新建 WebView 会丢掉页面自己的状态和还没落盘的
@@ -233,6 +384,7 @@ class BrowserPageState extends State<BrowserPage> {
       ..error = null;
     if (mounted) setState(() {});
     await controller.loadRequest(Uri.parse(url)).catchError((_) {});
+    _persistTabs();
   }
 
   /// 页面里的链接分两类：网页继续在本 WebView 里打开；其他 scheme（weixin://、
@@ -277,6 +429,14 @@ class BrowserPageState extends State<BrowserPage> {
     }
     if (!mounted || tab.controller != controller) return;
     tab.title = title?.trim() ?? '';
+    if (tab.title.isNotEmpty && _history.isNotEmpty && _history.first.url == tab.url) {
+      final updated = [
+        BrowserVisit(url: _history.first.url, title: tab.title, at: _history.first.at),
+        ..._history.skip(1),
+      ];
+      _history = updated;
+      unawaited(BrowserStore.saveHistory(updated));
+    }
     if (mounted) setState(() {});
   }
 
@@ -408,6 +568,12 @@ class BrowserPageState extends State<BrowserPage> {
                 onCancel: _leaveAddress,
                 onBack: tab != null && tab.canGoBack ? () => unawaited(tab.controller?.goBack()) : null,
                 onForward: tab != null && tab.canGoForward ? () => unawaited(tab.controller?.goForward()) : null,
+                bookmarked: _bookmarkHere != null,
+                onBookmark: (tab?.url ?? '').isEmpty ? null : _toggleBookmark,
+                onHistory: () => unawaited(_showHistory(context)),
+                onShare: (tab?.url ?? '').isEmpty ? null : () => unawaited(_sharePage()),
+                onExternal: (tab?.url ?? '').isEmpty ? null : () => unawaited(_openInSystemBrowser()),
+                onFind: tab?.controller == null ? null : _startFind,
                 onReload: tab == null || tab.gone
                     ? null
                     // 停止 is the page's own window.stop(): the controller has
@@ -418,6 +584,13 @@ class BrowserPageState extends State<BrowserPage> {
                 onNewTab: _addTab,
               ),
             ),
+            if (_finding)
+              _FindBar(
+                controller: _findController,
+                message: _findMessage,
+                onSubmit: (value) => unawaited(_runFind(value)),
+                onClose: _closeFind,
+              ),
             if (loading)
               LinearProgressIndicator(
                 value: (tab?.progress ?? 0) <= 0 || (tab?.progress ?? 0) >= 100 ? null : (tab!.progress / 100),
@@ -448,7 +621,18 @@ class BrowserPageState extends State<BrowserPage> {
 
   Widget _page(_BrowserTab tab) {
     final controller = tab.controller;
-    if (controller == null) return _StartPage(onOpen: (url) => unawaited(_open(tab, url)));
+    if (controller == null) {
+      final pending = tab.url;
+      if (pending != null && pending.isNotEmpty) {
+        return _RestoredTab(url: pending, onOpen: () => unawaited(_open(tab, pending)));
+      }
+      return _StartPage(
+        onOpen: (url) => unawaited(_open(tab, url)),
+        bookmarks: _bookmarks,
+        history: _history,
+        onClearHistory: _clearHistory,
+      );
+    }
     if (tab.gone) return _Gone(onReopen: () => unawaited(_open(tab, tab.url ?? '')));
     if (tab.error case final error?) return _LoadError(detail: error, onRetry: () => unawaited(_open(tab, tab.url ?? '')));
     // 单独一层：页面滚动时不必跟着地址栏和标签条一起重绘。
@@ -506,6 +690,12 @@ class _AddressBar extends StatelessWidget {
     required this.onForward,
     required this.onReload,
     required this.onNewTab,
+    required this.bookmarked,
+    required this.onBookmark,
+    required this.onHistory,
+    required this.onShare,
+    required this.onExternal,
+    required this.onFind,
   });
 
   final String? url;
@@ -519,6 +709,12 @@ class _AddressBar extends StatelessWidget {
   final VoidCallback? onForward;
   final VoidCallback? onReload;
   final VoidCallback onNewTab;
+  final bool bookmarked;
+  final VoidCallback? onBookmark;
+  final VoidCallback onHistory;
+  final VoidCallback? onShare;
+  final VoidCallback? onExternal;
+  final VoidCallback? onFind;
 
   @override
   Widget build(BuildContext context) {
@@ -584,12 +780,94 @@ class _AddressBar extends StatelessWidget {
             onPressed: onReload,
           ),
           const SizedBox(width: 4),
-          GlassIconButton(
-            icon: AppIcons.add,
-            tooltip: l10n.browserNewTab,
-            size: 36,
-            iconSize: 18,
-            onPressed: onNewTab,
+          PopupMenuButton<String>(
+            tooltip: l10n.browserMore,
+            onSelected: (value) {
+              switch (value) {
+                case 'bookmark':
+                  onBookmark?.call();
+                case 'history':
+                  onHistory();
+                case 'share':
+                  onShare?.call();
+                case 'external':
+                  onExternal?.call();
+                case 'find':
+                  onFind?.call();
+                default:
+                  onNewTab();
+              }
+            },
+            itemBuilder: (context) => [
+              if (onBookmark != null)
+                PopupMenuItem(
+                  value: 'bookmark',
+                  child: Row(
+                    children: [
+                      Icon(bookmarked ? AppIcons.bookmarkActive : AppIcons.bookmark, size: 18),
+                      const SizedBox(width: 12),
+                      Text(bookmarked ? l10n.browserBookmarkRemove : l10n.browserBookmark),
+                    ],
+                  ),
+                ),
+              PopupMenuItem(
+                value: 'history',
+                child: Row(
+                  children: [
+                    const Icon(AppIcons.history, size: 18),
+                    const SizedBox(width: 12),
+                    Text(l10n.browserHistory),
+                  ],
+                ),
+              ),
+              if (onShare != null)
+                PopupMenuItem(
+                  value: 'share',
+                  child: Row(
+                    children: [
+                      const Icon(AppIcons.share, size: 18),
+                      const SizedBox(width: 12),
+                      Text(l10n.browserShare),
+                    ],
+                  ),
+                ),
+              if (onExternal != null)
+                PopupMenuItem(
+                  value: 'external',
+                  child: Row(
+                    children: [
+                      const Icon(AppIcons.openExternal, size: 18),
+                      const SizedBox(width: 12),
+                      Text(l10n.browserOpenExternal),
+                    ],
+                  ),
+                ),
+              if (onFind != null)
+                PopupMenuItem(
+                  value: 'find',
+                  child: Row(
+                    children: [
+                      const Icon(AppIcons.search, size: 18),
+                      const SizedBox(width: 12),
+                      Text(l10n.browserFind),
+                    ],
+                  ),
+                ),
+              PopupMenuItem(
+                value: 'newtab',
+                child: Row(
+                  children: [
+                    const Icon(AppIcons.add, size: 18),
+                    const SizedBox(width: 12),
+                    Text(l10n.browserNewTab),
+                  ],
+                ),
+              ),
+            ],
+            child: const Padding(
+              padding: EdgeInsets.all(8),
+              child: Icon(AppIcons.moreVertical, size: 20),
+            ),
           ),
         ],
       ),
@@ -726,9 +1004,17 @@ class _TabStrip extends StatelessWidget {
 
 /// A tab that has not been anywhere yet.
 class _StartPage extends StatelessWidget {
-  const _StartPage({required this.onOpen});
+  const _StartPage({
+    required this.onOpen,
+    required this.bookmarks,
+    required this.history,
+    required this.onClearHistory,
+  });
 
   final ValueChanged<String> onOpen;
+  final List<BrowserBookmark> bookmarks;
+  final List<BrowserVisit> history;
+  final VoidCallback onClearHistory;
 
   static const _shortcuts = <(String, String)>[
     ('DeepSeek', 'https://chat.deepseek.com'),
@@ -739,6 +1025,103 @@ class _StartPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final colors = Theme.of(context).colorScheme;
+    final recent = history.take(12).toList();
+    return ListView(
+      padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
+      children: [
+        Icon(AppIcons.web, size: 44, color: colors.onSurfaceVariant),
+        const SizedBox(height: 14),
+        Text(
+          l10n.browserEmpty,
+          textAlign: TextAlign.center,
+          style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+        ),
+        const SizedBox(height: 18),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          alignment: WrapAlignment.center,
+          children: [
+            for (final (name, url) in _shortcuts) ActionChip(label: Text(name), onPressed: () => onOpen(url)),
+          ],
+        ),
+        if (bookmarks.isNotEmpty) ...[
+          const SizedBox(height: 26),
+          _SectionLabel(text: l10n.browserBookmarks),
+          const SizedBox(height: 10),
+          Wrap(
+            spacing: 10,
+            runSpacing: 10,
+            children: [
+              for (final item in bookmarks)
+                ActionChip(
+                  avatar: const Icon(AppIcons.bookmark, size: 16),
+                  label: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 200),
+                    child: Text(
+                      item.title.isNotEmpty ? item.title : item.url,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
+                  onPressed: () => onOpen(item.url),
+                ),
+            ],
+          ),
+        ],
+        if (recent.isNotEmpty) ...[
+          const SizedBox(height: 26),
+          Row(
+            children: [
+              Expanded(child: _SectionLabel(text: l10n.browserHistory)),
+              TextButton(onPressed: onClearHistory, child: Text(l10n.browserHistoryClear)),
+            ],
+          ),
+          const SizedBox(height: 4),
+          for (final visit in recent)
+            ListTile(
+              dense: true,
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(AppIcons.history, size: 18),
+              title: Text(
+                visit.title.isNotEmpty ? visit.title : visit.url,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+              subtitle: Text(visit.url, maxLines: 1, overflow: TextOverflow.ellipsis),
+              onTap: () => onOpen(visit.url),
+            ),
+        ],
+      ],
+    );
+  }
+}
+
+class _SectionLabel extends StatelessWidget {
+  const _SectionLabel({required this.text});
+
+  final String text;
+
+  @override
+  Widget build(BuildContext context) => Text(
+    text,
+    style: Theme.of(context).textTheme.labelLarge?.copyWith(
+      color: Theme.of(context).colorScheme.onSurfaceVariant,
+    ),
+  );
+}
+
+/// 上次开着的标签页：先占位，点开才真的加载。
+class _RestoredTab extends StatelessWidget {
+  const _RestoredTab({required this.url, required this.onOpen});
+
+  final String url;
+  final VoidCallback onOpen;
+
+  @override
+  Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     return Center(
       child: Padding(
@@ -746,21 +1129,147 @@ class _StartPage extends StatelessWidget {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Icon(AppIcons.web, size: 44, color: colors.onSurfaceVariant),
-            const SizedBox(height: 14),
-            Text(
-              context.l10n.browserEmpty,
-              textAlign: TextAlign.center,
-              style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: colors.onSurfaceVariant),
+            Icon(AppIcons.history, size: 40, color: colors.onSurfaceVariant),
+            const SizedBox(height: 12),
+            Text(url, maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center),
+            const SizedBox(height: 16),
+            FilledButton(onPressed: onOpen, child: Text(context.l10n.webRefresh)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// 页面内查找条。
+class _FindBar extends StatelessWidget {
+  const _FindBar({
+    required this.controller,
+    required this.message,
+    required this.onSubmit,
+    required this.onClose,
+  });
+
+  final TextEditingController controller;
+  final String message;
+  final ValueChanged<String> onSubmit;
+  final VoidCallback onClose;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final colors = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(8, 0, 8, 6),
+      child: Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: controller,
+              autofocus: true,
+              textInputAction: TextInputAction.search,
+              style: Theme.of(context).textTheme.bodyMedium,
+              decoration: InputDecoration(
+                isDense: true,
+                hintText: l10n.browserFindHint,
+                helperText: message.isEmpty ? null : message,
+                filled: true,
+                fillColor: colors.surfaceContainerHighest,
+                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(18),
+                  borderSide: BorderSide.none,
+                ),
+              ),
+              onSubmitted: onSubmit,
             ),
-            const SizedBox(height: 18),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
-              alignment: WrapAlignment.center,
-              children: [
-                for (final (name, url) in _shortcuts) ActionChip(label: Text(name), onPressed: () => onOpen(url)),
-              ],
+          ),
+          const SizedBox(width: 4),
+          GlassIconButton(icon: AppIcons.close, tooltip: l10n.browserStop, size: 36, iconSize: 18, onPressed: onClose),
+        ],
+      ),
+    );
+  }
+}
+
+/// 历史记录面板：带本地过滤。
+class _HistorySheet extends StatefulWidget {
+  const _HistorySheet({required this.history, required this.onClear});
+
+  final List<BrowserVisit> history;
+  final VoidCallback onClear;
+
+  @override
+  State<_HistorySheet> createState() => _HistorySheetState();
+}
+
+class _HistorySheetState extends State<_HistorySheet> {
+  final _query = TextEditingController();
+
+  @override
+  void dispose() {
+    _query.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final needle = _query.text.trim().toLowerCase();
+    final items = [
+      for (final visit in widget.history)
+        if (needle.isEmpty || visit.url.toLowerCase().contains(needle) || visit.title.toLowerCase().contains(needle))
+          visit,
+    ];
+    return SafeArea(
+      child: SizedBox(
+        height: MediaQuery.sizeOf(context).height * 0.7,
+        child: Column(
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 8, 8),
+              child: Row(
+                children: [
+                  Expanded(child: Text(l10n.browserHistory, style: Theme.of(context).textTheme.titleMedium)),
+                  if (widget.history.isNotEmpty)
+                    TextButton(onPressed: widget.onClear, child: Text(l10n.browserHistoryClear)),
+                ],
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: TextField(
+                controller: _query,
+                onChanged: (_) => setState(() {}),
+                decoration: InputDecoration(
+                  isDense: true,
+                  hintText: l10n.browserFindHint,
+                  prefixIcon: const Icon(AppIcons.search, size: 18),
+                  border: OutlineInputBorder(borderRadius: BorderRadius.circular(18), borderSide: BorderSide.none),
+                  filled: true,
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Expanded(
+              child: items.isEmpty
+                  ? Center(child: Text(l10n.browserHistoryEmpty))
+                  : ListView.builder(
+                      itemCount: items.length,
+                      itemBuilder: (context, index) {
+                        final visit = items[index];
+                        return ListTile(
+                          dense: true,
+                          title: Text(
+                            visit.title.isNotEmpty ? visit.title : visit.url,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                          subtitle: Text(visit.url, maxLines: 1, overflow: TextOverflow.ellipsis),
+                          onTap: () => Navigator.of(context).pop(visit.url),
+                        );
+                      },
+                    ),
             ),
           ],
         ),
