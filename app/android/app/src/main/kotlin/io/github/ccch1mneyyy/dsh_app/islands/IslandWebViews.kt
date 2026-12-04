@@ -1,5 +1,8 @@
 package io.github.ccch1mneyyy.dsh_app.islands
 
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
 import android.graphics.Bitmap
 import android.net.http.SslError
 import android.os.Build
@@ -92,10 +95,18 @@ internal class GuardedWebViewClient(
         return true
     }
 
-    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
-        inner.shouldOverrideUrlLoading(view, request)
+    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+        val url = request.url
+        if (!isWebScheme(url)) return openExternally(view.context, url)
+        return inner.shouldOverrideUrlLoading(view, request)
+    }
 
-    override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean = inner.shouldOverrideUrlLoading(view, url)
+    @Suppress("DEPRECATION")
+    override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean {
+        val uri = Uri.parse(url)
+        if (!isWebScheme(uri)) return openExternally(view.context, uri)
+        return inner.shouldOverrideUrlLoading(view, url)
+    }
 
     override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) = inner.onPageStarted(view, url, favicon)
 
@@ -150,4 +161,27 @@ internal class GuardedWebViewClient(
     @RequiresApi(Build.VERSION_CODES.O_MR1)
     override fun onSafeBrowsingHit(view: WebView, request: WebResourceRequest, threatType: Int, callback: SafeBrowsingResponse) =
         inner.onSafeBrowsingHit(view, request, threatType, callback)
+}
+
+/** 仍由 WebView 自己加载的 scheme。 */
+private fun isWebScheme(uri: Uri): Boolean {
+    val scheme = uri.scheme?.lowercase() ?: return true
+    return scheme in WEB_SCHEMES
+}
+
+private val WEB_SCHEMES = setOf("http", "https", "about", "data", "blob", "file", "javascript", "chrome")
+
+/**
+ * 页面上 weixin:// / alipays:// / tel: / intent:// 这类链接 WebView 加载不了，只会报
+ * ERR_UNKNOWN_URL_SCHEME，交给系统去拉起对应 App。返回 true 表示这次导航已经有人处理。
+ */
+private fun openExternally(context: Context, uri: Uri): Boolean {
+    val parsed = runCatching { Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME) }.getOrNull()
+    for (intent in listOfNotNull(parsed, Intent(Intent.ACTION_VIEW, uri))) {
+        val started = runCatching {
+            context.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        }.isSuccess
+        if (started) return true
+    }
+    return false
 }
