@@ -10,6 +10,7 @@ import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import 'web_file_chooser.dart';
 import 'web_view_guard.dart';
+import 'web_view_page.dart' show WebKeyboard;
 
 /// A browser in the app: one page per tab, an address bar over it and a tab
 /// strip under it.
@@ -54,12 +55,19 @@ class BrowserPageState extends State<BrowserPage> {
   bool _dark = false;
   int _textZoom = 100;
 
+  /// 键盘滑出时页面不跟着逐帧重排：WebView 的 surface 每重排一次都是整块
+  /// 重新布局，逐帧变化就是过渡动画掉帧。见 [WebKeyboard]。
+  final _keyboard = WebKeyboard();
+  double _keyboardRaw = 0;
+  Timer? _keyboardRest;
+
   _BrowserTab? get _tab => _active >= 0 && _active < _tabs.length ? _tabs[_active] : null;
 
   @override
   void initState() {
     super.initState();
     activeBrowser = this;
+    unawaited(WebKeyboard.restore());
     _addressFocus.addListener(_onAddressFocus);
     _addTab();
     final start = widget.initialUrl;
@@ -78,6 +86,22 @@ class BrowserPageState extends State<BrowserPage> {
     super.didChangeDependencies();
     _dark = Theme.of(context).brightness == Brightness.dark;
     _textZoom = MediaQuery.textScalerOf(context).scale(100).round().clamp(50, 300);
+    _syncKeyboard();
+  }
+
+  /// 每次 viewInsets 变化只决定一次布局高度：打开时直接跳到上次记住的高度，
+  /// 关闭时立刻归零，报告停止后再定稿（[WebKeyboard]）。
+  void _syncKeyboard() {
+    final media = MediaQuery.of(context);
+    final raw = media.viewInsets.bottom;
+    if (raw == _keyboardRaw) return;
+    _keyboardRaw = raw;
+    final changed = _keyboard.report(raw, media.size.width);
+    _keyboardRest?.cancel();
+    _keyboardRest = Timer(WebKeyboard.rest, () {
+      if (mounted && _keyboard.settle(_keyboardRaw, MediaQuery.of(context).size.width)) setState(() {});
+    });
+    if (changed && mounted) setState(() {});
   }
 
   @override
@@ -87,6 +111,7 @@ class BrowserPageState extends State<BrowserPage> {
       tab.guard.dispose();
       unawaited(tab.guard.destroy());
     }
+    _keyboardRest?.cancel();
     _address.dispose();
     _addressFocus.dispose();
     super.dispose();
@@ -364,7 +389,12 @@ class BrowserPageState extends State<BrowserPage> {
     final loading = tab?.loading ?? false;
     return Scaffold(
         backgroundColor: colors.surface,
-        body: Column(
+        // 键盘滑出时整页不跟着逐帧变高变矮（[WebKeyboard]），只按它记住的
+        // 最终高度让出一次位置：WebView 的 surface 每重排一次都要整块重画。
+        resizeToAvoidBottomInset: false,
+        body: Padding(
+          padding: EdgeInsets.only(bottom: _keyboard.height),
+          child: Column(
           children: [
             SafeArea(
               bottom: false,
@@ -403,6 +433,7 @@ class BrowserPageState extends State<BrowserPage> {
               onNew: _addTab,
             ),
           ],
+        ),
         ),
     );
   }
