@@ -54,6 +54,7 @@ class RefreshRateService {
 
   RefreshRateMode _mode = RefreshRateMode.auto;
   bool _active = false;
+  int _holds = 0;
   bool _started = false;
   Timer? _idle;
 
@@ -140,9 +141,26 @@ class RefreshRateService {
   }
 
   void _release() {
-    if (!_active) return;
+    if (!_active || _holds > 0) return;
     _active = false;
     _sendActive(false);
+  }
+
+  /// 页面自己要求保持最高刷新率，直到 [unpin]：浏览器页可见时用它。
+  /// `auto` 靠 Flutter 产帧投票，而 WebView 的滚动不经过 Flutter 的手势，
+  /// 帧调度跟不上时窗口就被系统降回 60 Hz。
+  void pin() {
+    _holds++;
+    _idle?.cancel();
+    if (_active) return;
+    _active = true;
+    _sendActive(true);
+  }
+
+  void unpin() {
+    if (_holds > 0) _holds--;
+    if (_holds > 0) return;
+    _release();
   }
 
   void _sendMode() => _send('setRefreshRateMode', {'mode': _mode.name});
@@ -164,6 +182,7 @@ class RefreshRateService {
     _idle = null;
     _mode = RefreshRateMode.auto;
     _active = false;
+    _holds = 0;
     _started = false;
     _lastFrame = Duration.zero;
     _renewedAt = Duration.zero;
