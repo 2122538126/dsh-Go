@@ -242,6 +242,9 @@ class IslandHost extends ChangeNotifier {
         if (level >= 10) {
           unawaited(closeWhere((h) => !(h.visible && h.views > 0) || _background, IslandFailure.evicted));
         }
+      case IslandOpenLink():
+        // 只有浏览器页关心；岛不处理。
+        break;
     }
   }
 
