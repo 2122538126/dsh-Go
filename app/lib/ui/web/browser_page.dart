@@ -10,6 +10,7 @@ import '../../l10n/l10n.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import 'browser_store.dart';
+import '../plugins/islands/island_platform.dart';
 import 'web_file_chooser.dart';
 import 'web_view_guard.dart';
 import 'web_view_page.dart' show WebKeyboard;
@@ -68,6 +69,8 @@ class BrowserPageState extends State<BrowserPage> {
   List<BrowserVisit> _history = const [];
 
   /// 页面内查找。
+  StreamSubscription<IslandPlatformEvent>? _webEvents;
+
   bool _finding = false;
   final _findController = TextEditingController();
   String _findMessage = '';
@@ -80,6 +83,10 @@ class BrowserPageState extends State<BrowserPage> {
     activeBrowser = this;
     unawaited(WebKeyboard.restore());
     unawaited(_loadStored());
+    // 原生长按菜单点了「在新标签页打开」：开个新标签去加载。
+    _webEvents = IslandPlatform.instance.events.listen((event) {
+      if (event is IslandOpenLink && mounted) unawaited(_openInNewTab(event.url));
+    });
     _addressFocus.addListener(_onAddressFocus);
     _addTab();
     final start = widget.initialUrl;
@@ -185,6 +192,12 @@ class BrowserPageState extends State<BrowserPage> {
     unawaited(BrowserStore.saveBookmarks(next));
   }
 
+  Future<void> _openInNewTab(String url) async {
+    _addTab();
+    final tab = _tab;
+    if (tab != null) await _open(tab, url);
+  }
+
   Future<void> _sharePage() async {
     final tab = _tab;
     final url = tab?.url;
@@ -259,6 +272,7 @@ class BrowserPageState extends State<BrowserPage> {
       unawaited(tab.guard.destroy());
     }
     _keyboardRest?.cancel();
+    unawaited(_webEvents?.cancel());
     _address.dispose();
     _addressFocus.dispose();
     super.dispose();
