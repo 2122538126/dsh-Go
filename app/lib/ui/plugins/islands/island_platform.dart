@@ -48,6 +48,13 @@ final class IslandRendererGone extends IslandPlatformEvent {
   final bool crashed;
 }
 
+/// WebView 里的长按菜单点了「在新标签页打开」（原生弹的菜单，见
+/// `android/.../islands/IslandsPlugin.kt` 的 `openLink`）。
+final class IslandOpenLink extends IslandPlatformEvent {
+  const IslandOpenLink(this.url);
+  final String url;
+}
+
 /// `ComponentCallbacks2.onTrimMemory`.
 final class IslandTrimMemory extends IslandPlatformEvent {
   const IslandTrimMemory(this.level);
@@ -123,6 +130,11 @@ class MethodChannelIslandPlatform extends IslandPlatform {
       case 'rendererGone':
         if (args is Map && args['id'] is int) {
           _events.add(IslandRendererGone(webViewId: args['id'] as int, crashed: args['crashed'] == true));
+        }
+      case 'openLink':
+        if (args is Map && args['url'] is String) {
+          final url = args['url'] as String;
+          if (url.isNotEmpty) _events.add(IslandOpenLink(url));
         }
       case 'trimMemory':
         if (args is Map && args['level'] is int) _events.add(IslandTrimMemory(args['level'] as int));
